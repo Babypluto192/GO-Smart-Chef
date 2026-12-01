@@ -1,0 +1,884 @@
+package main
+
+import (
+    "database/sql"
+    "encoding/json"
+    "errors"
+    "fmt"
+    "net/http"
+    "strconv"
+    "strings"
+)
+
+// RecipeCardDTO is the API representation used by the Recipes, History and Favorites screens.
+type RecipeCardDTO struct {
+    ID              int64    `json:"id"`
+    Title           string   `json:"title"`
+    Description     string   `json:"description"`
+    Category        string   `json:"category"`
+    Ingredients     []string `json:"ingredients"`
+    Instructions    []string `json:"instructions"`
+    Calories        int      `json:"calories"`
+    PrepTimeMinutes int      `json:"prep_time_minutes"`
+    Difficulty      string   `json:"difficulty"`
+    ImageURL        string   `json:"image_url"`
+    ImageSource     string   `json:"image_source"`
+    IsFavorite      bool     `json:"is_favorite"`
+}
+
+const recipeCardSelect = `
+    SELECT
+        r.id,
+        r.title,
+        COALESCE(r.description, ''),
+        COALESCE(r.category, ''),
+        r.ingredients,
+        COALESCE(r.instructions, ''),
+        COALESCE(r.calories, 0),
+        COALESCE(r.prep_time_minutes, 0),
+        COALESCE(r.difficulty, ''),
+        COALESCE(ri.image_url, ''),
+        COALESCE(ri.source, ''),
+        EXISTS (
+            SELECT 1
+            FROM favorites f
+            WHERE f.user_id = $1 AND f.recipe_id = r.id
+        )
+    FROM recipes r
+    LEFT JOIN LATERAL (
+        SELECT image_url, source
+        FROM recipe_images
+        WHERE recipe_id = r.id
+        ORDER BY created_at DESC
+        LIMIT 1
+    ) ri ON TRUE
+`
+
+func (r *Repository) queryRecipeCards(
+    query string,
+    args ...any,
+) ([]RecipeCardDTO, error) {
+
+    rows, err := r.db.Query(query, args...)
+
+    if err != nil {
+        return nil, fmt.Errorf("query recipe cards: %w", err)
+    }
+
+    defer rows.Close()
+
+    recipes := make([]RecipeCardDTO, 0)
+
+    for rows.Next() {
+
+        var recipe RecipeCardDTO
+
+        var ingredientsJSON []byte
+        var instructionsJSON string
+
+        if err := rows.Scan(
+            &recipe.ID,
+            &recipe.Title,
+            &recipe.Description,
+            &recipe.Category,
+            &ingredientsJSON,
+            &instructionsJSON,
+            &recipe.Calories,
+            &recipe.PrepTimeMinutes,
+            &recipe.Difficulty,
+            &recipe.ImageURL,
+            &recipe.ImageSource,
+            &recipe.IsFavorite,
+        ); err != nil {
+            return nil, fmt.Errorf("scan recipe card: %w", err)
+        }
+
+        recipe.Ingredients = []string{}
+
+        if len(ingredientsJSON) > 0 {
+            if err := json.Unmarshal(
+                ingredientsJSON,
+                &recipe.Ingredients,
+            ); err != nil {
+                return nil, fmt.Errorf(
+                    "decode recipe ingredients: %w",
+                    err,
+                )
+            }
+        }
+
+        recipe.Instructions = []string{}
+
+        if strings.TrimSpace(instructionsJSON) != "" {
+            if err := json.Unmarshal(
+                []byte(instructionsJSON),
+                &recipe.Instructions,
+            ); err != nil {
+                return nil, fmt.Errorf(
+                    "decode recipe instructions: %w",
+                    err,
+                )
+            }
+        }
+
+        recipes = append(recipes, recipe)
+    }
+
+    if err := rows.Err(); err != nil {
+        return nil, fmt.Errorf("iterate recipe cards: %w", err)
+    }
+
+    return recipes, nil
+}
+
+func normalizeRecipeLimit(limit int) int {
+    if limit < 1 || limit > 100 {
+        return 30
+    }
+
+    return limit
+}
+
+// GetRecipeHistory returns only recipes generated through the chat.
+func (r *Repository) GetRecipeHistory(
+    userID, limit int,
+) ([]RecipeCardDTO, error) {
+
+    limit = normalizeRecipeLimit(limit)
+
+    query := recipeCardSelect + `
+        WHERE r.user_id = $1 AND r.source = 'gemini'
+        ORDER BY r.created_at DESC
+        LIMIT $2
+    `
+
+    return r.queryRecipeCards(query, userID, limit)
+}
+
+// GetRecommendedRecipeCards returns the last AI-generated recommendation set.
+func (r *Repository) GetRecommendedRecipeCards(
+    userID, limit int,
+) ([]RecipeCardDTO, error) {
+
+    limit = normalizeRecipeLimit(limit)
+
+    query := recipeCardSelect + `
+        WHERE r.user_id = $1 AND r.source = 'recommendation'
+        ORDER BY r.created_at DESC
+        LIMIT $2
+    `
+
+    return r.queryRecipeCards(query, userID, limit)
+}
+
+// GetFavoriteRecipeCards returns recipes saved by this account only.
+func (r *Repository) GetFavoriteRecipeCards(
+    userID, limit int,
+) ([]RecipeCardDTO, error) {
+
+    limit = normalizeRecipeLimit(limit)
+
+    query := recipeCardSelect + `
+        INNER JOIN favorites fav
+            ON fav.recipe_id = r.id AND fav.user_id = $1
+        WHERE r.user_id = $1
+        ORDER BY fav.created_at DESC
+        LIMIT $2
+    `
+
+    return r.queryRecipeCards(query, userID, limit)
+}
+
+// SaveRecommendationRecipes inserts new suggestions or updates
+// the same user's existing suggestion by title.
+func (r *Repository) SaveRecommendationRecipes(
+    userID int,
+    recipes []RecipeData,
+) error {
+
+    tx, err := r.db.Begin()
+
+    if err != nil {
+        return fmt.Errorf(
+            "begin recommendation transaction: %w",
+            err,
+        )
+    }
+
+    defer tx.Rollback()
+
+    for _, recipe := range recipes {
+
+        title := strings.TrimSpace(recipe.Title)
+
+        if title == "" {
+            continue
+        }
+
+        ingredientsJSON, err := json.Marshal(
+            recipe.Ingredients,
+        )
+
+        if err != nil {
+            return fmt.Errorf(
+                "encode recommendation ingredients: %w",
+                err,
+            )
+        }
+
+        instructionsJSON, err := json.Marshal(
+            recipe.Instructions,
+        )
+
+        if err != nil {
+            return fmt.Errorf(
+                "encode recommendation instructions: %w",
+                err,
+            )
+        }
+
+        var existingID int64
+
+        err = tx.QueryRow(
+            `SELECT id
+             FROM recipes
+             WHERE user_id = $1
+               AND source = 'recommendation'
+               AND LOWER(title) = LOWER($2)
+             ORDER BY created_at DESC
+             LIMIT 1`,
+            userID,
+            title,
+        ).Scan(&existingID)
+
+        switch {
+
+        case err == nil:
+
+            _, err = tx.Exec(
+                `UPDATE recipes SET
+                    description = $1,
+                    category = $2,
+                    ingredients = $3::jsonb,
+                    instructions = $4,
+                    calories = $5,
+                    prep_time_minutes = $6,
+                    difficulty = $7,
+                    created_at = NOW()
+                 WHERE id = $8 AND user_id = $9`,
+                recipe.Description,
+                recipe.Category,
+                string(ingredientsJSON),
+                string(instructionsJSON),
+                recipe.Calories,
+                recipe.PrepTimeMinutes,
+                recipe.Difficulty,
+                existingID,
+                userID,
+            )
+
+        case errors.Is(err, sql.ErrNoRows):
+
+            _, err = tx.Exec(
+                `INSERT INTO recipes (
+                    user_id,
+                    title,
+                    description,
+                    category,
+                    ingredients,
+                    instructions,
+                    calories,
+                    prep_time_minutes,
+                    difficulty,
+                    source
+                )
+                VALUES (
+                    $1, $2, $3, $4, $5::jsonb,
+                    $6, $7, $8, $9, 'recommendation'
+                )`,
+                userID,
+                title,
+                recipe.Description,
+                recipe.Category,
+                string(ingredientsJSON),
+                string(instructionsJSON),
+                recipe.Calories,
+                recipe.PrepTimeMinutes,
+                recipe.Difficulty,
+            )
+
+        default:
+
+            return fmt.Errorf(
+                "find existing recommendation: %w",
+                err,
+            )
+        }
+
+        if err != nil {
+            return fmt.Errorf(
+                "save recommendation %q: %w",
+                title,
+                err,
+            )
+        }
+    }
+
+    if err := tx.Commit(); err != nil {
+        return fmt.Errorf(
+            "commit recommendations: %w",
+            err,
+        )
+    }
+
+    return nil
+}
+
+// Check whether the user has new chat searches or favorites
+// created after the last recommendation set was saved.
+func (r *Repository) RecommendationsNeedRefresh(
+    userID int,
+) (bool, error) {
+
+    var stale bool
+
+    err := r.db.QueryRow(`
+        SELECT GREATEST(
+            COALESCE(
+                (SELECT MAX(created_at)
+                 FROM user_history
+                 WHERE user_id = $1),
+                'epoch'::timestamptz
+            ),
+            COALESCE(
+                (SELECT MAX(created_at)
+                 FROM favorites
+                 WHERE user_id = $1),
+                'epoch'::timestamptz
+            )
+        ) > COALESCE(
+            (SELECT MAX(created_at)
+             FROM recipes
+             WHERE user_id = $1
+               AND source = 'recommendation'),
+            'epoch'::timestamptz
+        )
+    `, userID).Scan(&stale)
+
+    if err != nil {
+        return false, fmt.Errorf(
+            "check recommendation freshness: %w",
+            err,
+        )
+    }
+
+    return stale, nil
+}
+
+func (r *Repository) AddFavoriteRecipe(
+    userID int,
+    recipeID int64,
+) error {
+
+    _, err := r.db.Exec(`
+        INSERT INTO favorites (user_id, recipe_id)
+        SELECT $1, $2
+        WHERE EXISTS (
+            SELECT 1
+            FROM recipes
+            WHERE id = $2 AND user_id = $1
+        )
+        ON CONFLICT (user_id, recipe_id) DO NOTHING
+    `, userID, recipeID)
+
+    if err != nil {
+        return fmt.Errorf(
+            "add favorite recipe: %w",
+            err,
+        )
+    }
+
+    var owned bool
+
+    if err := r.db.QueryRow(
+        `SELECT EXISTS(
+            SELECT 1
+            FROM recipes
+            WHERE id = $1 AND user_id = $2
+        )`,
+        recipeID,
+        userID,
+    ).Scan(&owned); err != nil {
+        return err
+    }
+
+    if !owned {
+        return sql.ErrNoRows
+    }
+
+    return nil
+}
+
+func (r *Repository) RemoveFavoriteRecipe(
+    userID int,
+    recipeID int64,
+) error {
+
+    _, err := r.db.Exec(
+        `DELETE FROM favorites
+         WHERE user_id = $1 AND recipe_id = $2`,
+        userID,
+        recipeID,
+    )
+
+    if err != nil {
+        return fmt.Errorf(
+            "remove favorite recipe: %w",
+            err,
+        )
+    }
+
+    return nil
+}
+
+// ======================================
+// SERVICE METHODS
+// ======================================
+
+func (s *Service) GetPersonalizedRecipes(
+    userID int,
+    forceRefresh bool,
+) ([]RecipeCardDTO, error) {
+
+    cached, err := s.repo.GetRecommendedRecipeCards(
+        userID,
+        12,
+    )
+
+    if err != nil {
+        return nil, err
+    }
+
+    stale, err := s.repo.RecommendationsNeedRefresh(userID)
+
+    if err != nil {
+        return nil, err
+    }
+
+    if !forceRefresh && !stale && len(cached) > 0 {
+        return cached, nil
+    }
+
+    user, err := s.repo.GetUserByID(userID)
+
+    if err != nil {
+        return nil, fmt.Errorf(
+            "load user preferences: %w",
+            err,
+        )
+    }
+
+    recentQueries, err := s.repo.GetUserRecentQueries(
+        userID,
+        12,
+    )
+
+    if err != nil {
+        return nil, fmt.Errorf(
+            "load recent searches: %w",
+            err,
+        )
+    }
+
+    favorites, err := s.repo.GetFavoriteRecipeCards(
+        userID,
+        12,
+    )
+
+    if err != nil {
+        return nil, fmt.Errorf(
+            "load favorite recipes: %w",
+            err,
+        )
+    }
+
+    favoriteContext := make(
+        []map[string]interface{},
+        0,
+        len(favorites),
+    )
+
+    for _, favorite := range favorites {
+
+        favoriteContext = append(
+            favoriteContext,
+            map[string]interface{}{
+                "title":       favorite.Title,
+                "category":    favorite.Category,
+                "ingredients": favorite.Ingredients,
+            },
+        )
+    }
+
+    contextJSON, err := json.Marshal(
+        map[string]interface{}{
+            "food_preferences": strings.TrimSpace(
+                user.Preferences,
+            ),
+            "recent_chat_searches": recentQueries,
+            "favorite_recipes":     favoriteContext,
+        },
+    )
+
+    if err != nil {
+        return nil, fmt.Errorf(
+            "encode recommendation context: %w",
+            err,
+        )
+    }
+
+    prompt := fmt.Sprintf(`You are SmartChef, a personalized recipe recommendation assistant.
+Generate 8 different recipe recommendations based on the user's profile below.
+Give the highest priority to their recent dish searches and favorite recipes, then use their food preferences.
+Do not repeat the exact dishes already present in the favorite list. Suggest related dishes, variations and new dishes with similar cuisines or ingredients.
+
+Return ONLY valid JSON, without Markdown fences or additional text, in exactly this structure:
+{
+  "recipes": [
+    {
+      "title": "Recipe name",
+      "description": "One short sentence explaining the dish and why it fits the user's interests",
+      "category": "breakfast|lunch|dinner|vegetarian",
+      "ingredients": ["ingredient 1", "ingredient 2"],
+      "instructions": ["step 1", "step 2"],
+      "calories": 450,
+      "prep_time_minutes": 25,
+      "difficulty": "Easy|Medium|Hard"
+    }
+  ]
+}
+
+Use realistic ingredients, cooking times and calorie estimates. Provide 5 to 8 ingredients and 3 to 6 concise cooking steps for each recipe. Use the same language as the user's recent searches when possible; otherwise use English. Do not invent image URLs.
+
+User data:
+%s`, string(contextJSON))
+
+    generatedText, err := s.callGeminiText(prompt)
+
+    if err != nil {
+        return nil, fmt.Errorf(
+            "generate personalized recipes: %w",
+            err,
+        )
+    }
+
+    jsonText := extractJSONObject(generatedText)
+
+    if jsonText == "" {
+        return nil, errors.New(
+            "Gemini did not return a valid JSON object for recommendations",
+        )
+    }
+
+    var generated struct {
+        Recipes []RecipeData `json:"recipes"`
+    }
+
+    if err := json.Unmarshal(
+        []byte(jsonText),
+        &generated,
+    ); err != nil {
+        return nil, fmt.Errorf(
+            "decode recommended recipes: %w",
+            err,
+        )
+    }
+
+    cleanRecipes := make(
+        []RecipeData,
+        0,
+        len(generated.Recipes),
+    )
+
+    for _, recipe := range generated.Recipes {
+
+        recipe.Title = strings.TrimSpace(recipe.Title)
+
+        if recipe.Title == "" || len(recipe.Ingredients) == 0 {
+            continue
+        }
+
+        if recipe.Category == "" {
+            recipe.Category = "dinner"
+        }
+
+        if recipe.PrepTimeMinutes <= 0 {
+            recipe.PrepTimeMinutes = 30
+        }
+
+        if recipe.Difficulty == "" {
+            recipe.Difficulty = "Medium"
+        }
+
+        cleanRecipes = append(cleanRecipes, recipe)
+
+        if len(cleanRecipes) == 8 {
+            break
+        }
+    }
+
+    if len(cleanRecipes) == 0 {
+        return nil, errors.New(
+            "Gemini did not return any complete recipe recommendations",
+        )
+    }
+
+    if err := s.repo.SaveRecommendationRecipes(
+        userID,
+        cleanRecipes,
+    ); err != nil {
+        return nil, err
+    }
+
+    return s.repo.GetRecommendedRecipeCards(
+        userID,
+        12,
+    )
+}
+
+func (s *Service) GetRecipeHistory(
+    userID int,
+) ([]RecipeCardDTO, error) {
+
+    return s.repo.GetRecipeHistory(userID, 100)
+}
+
+func (s *Service) GetFavoriteRecipes(
+    userID int,
+) ([]RecipeCardDTO, error) {
+
+    return s.repo.GetFavoriteRecipeCards(userID, 100)
+}
+
+func (s *Service) AddFavoriteRecipe(
+    userID int,
+    recipeID int64,
+) error {
+
+    return s.repo.AddFavoriteRecipe(userID, recipeID)
+}
+
+func (s *Service) RemoveFavoriteRecipe(
+    userID int,
+    recipeID int64,
+) error {
+
+    return s.repo.RemoveFavoriteRecipe(userID, recipeID)
+}
+
+// ======================================
+// HTTP HANDLERS
+// ======================================
+
+func (c *MainController) GetPersonalizedRecipes(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+
+    userID := r.Context().Value(userIDKey).(int)
+
+    forceRefresh :=
+        r.URL.Query().Get("refresh") == "true"
+
+    recipes, err := c.service.GetPersonalizedRecipes(
+        userID,
+        forceRefresh,
+    )
+
+    if err != nil {
+        writeJSON(
+            w,
+            http.StatusInternalServerError,
+            map[string]string{
+                "error": err.Error(),
+            },
+        )
+        return
+    }
+
+    writeJSON(
+        w,
+        http.StatusOK,
+        map[string]interface{}{
+            "recipes": recipes,
+            "count":   len(recipes),
+        },
+    )
+}
+
+func (c *MainController) GetRecipeHistory(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+
+    userID := r.Context().Value(userIDKey).(int)
+
+    recipes, err := c.service.GetRecipeHistory(userID)
+
+    if err != nil {
+        writeJSON(
+            w,
+            http.StatusInternalServerError,
+            map[string]string{
+                "error": "Could not load recipe history",
+            },
+        )
+        return
+    }
+
+    writeJSON(
+        w,
+        http.StatusOK,
+        map[string]interface{}{
+            "recipes": recipes,
+            "count":   len(recipes),
+        },
+    )
+}
+
+func (c *MainController) GetFavoriteRecipes(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+
+    userID := r.Context().Value(userIDKey).(int)
+
+    recipes, err := c.service.GetFavoriteRecipes(userID)
+
+    if err != nil {
+        writeJSON(
+            w,
+            http.StatusInternalServerError,
+            map[string]string{
+                "error": "Could not load favorite recipes",
+            },
+        )
+        return
+    }
+
+    writeJSON(
+        w,
+        http.StatusOK,
+        map[string]interface{}{
+            "recipes": recipes,
+            "count":   len(recipes),
+        },
+    )
+}
+
+func (c *MainController) AddFavoriteRecipe(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+
+    userID := r.Context().Value(userIDKey).(int)
+
+    var request struct {
+        RecipeID int64 `json:"recipe_id"`
+    }
+
+    if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||
+        request.RecipeID <= 0 {
+
+        writeJSON(
+            w,
+            http.StatusBadRequest,
+            map[string]string{
+                "error": "recipe_id must be a positive integer",
+            },
+        )
+        return
+    }
+
+    if err := c.service.AddFavoriteRecipe(
+        userID,
+        request.RecipeID,
+    ); err != nil {
+
+        if errors.Is(err, sql.ErrNoRows) {
+            writeJSON(
+                w,
+                http.StatusNotFound,
+                map[string]string{
+                    "error": "Recipe was not found for this account",
+                },
+            )
+            return
+        }
+
+        writeJSON(
+            w,
+            http.StatusInternalServerError,
+            map[string]string{
+                "error": "Could not save favorite recipe",
+            },
+        )
+        return
+    }
+
+    writeJSON(
+        w,
+        http.StatusOK,
+        map[string]bool{
+            "success": true,
+        },
+    )
+}
+
+func (c *MainController) RemoveFavoriteRecipe(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+
+    userID := r.Context().Value(userIDKey).(int)
+
+    recipeID, err := strconv.ParseInt(
+        r.PathValue("recipeID"),
+        10,
+        64,
+    )
+
+    if err != nil || recipeID <= 0 {
+        writeJSON(
+            w,
+            http.StatusBadRequest,
+            map[string]string{
+                "error": "Invalid recipe ID",
+            },
+        )
+        return
+    }
+
+    if err := c.service.RemoveFavoriteRecipe(
+        userID,
+        recipeID,
+    ); err != nil {
+
+        writeJSON(
+            w,
+            http.StatusInternalServerError,
+            map[string]string{
+                "error": "Could not remove favorite recipe",
+            },
+        )
+        return
+    }
+
+    writeJSON(
+        w,
+        http.StatusOK,
+        map[string]bool{
+            "success": true,
+        },
+    )
+}

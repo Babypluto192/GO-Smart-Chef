@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#f8f8f3">
+    <title>SmartChef — AI Cooking Assistant</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
+
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<div class="app-shell">
+
+    <aside class="sidebar" id="sidebar">
+
+        <div class="sidebar-top">
+
+            <div class="brand-row">
+                <a href="#" class="brand" aria-label="SmartChef home">
+                    <span class="brand-icon">♧</span>
+                    <span class="brand-name">SmartChef</span>
+                    <span class="brand-ai">AI</span>
+                </a>
+
+                <button class="sidebar-toggle" id="sidebarToggle"
+                        type="button" title="Collapse sidebar"
+                        aria-label="Toggle sidebar">‹</button>
+            </div>
+
+            <button class="new-chat-button" id="newChatButton" type="button">
+                <span class="plus-icon">＋</span>
+                <span class="button-label">New chat</span>
+            </button>
+
+            <nav class="sidebar-navigation" aria-label="Main navigation">
+
+                <button class="sidebar-nav-button" id="recipesButton" type="button">
+                    <span class="nav-icon">✦</span>
+                    <span class="button-label">Recipes</span>
+                </button>
+
+                <button class="sidebar-nav-button" id="favoritesButton" type="button">
+                    <span class="nav-icon">♡</span>
+                    <span class="button-label">Favorite Recipes</span>
+                </button>
+
+                <button class="sidebar-nav-button" id="settingsButton" type="button">
+                    <span class="nav-icon">⚙</span>
+                    <span class="button-label">Settings</span>
+                </button>
+
+            </nav>
+
+            <div class="history-section">
+
+                <div class="section-heading">
+                    <span>RECENT CHATS</span>
+
+                    <button class="search-toggle" id="toggleChatSearch"
+                            type="button" title="Search chats"
+                            aria-label="Search chats">
+                        <svg viewBox="0 0 24 24" width="18" height="18"
+                             fill="none" stroke="currentColor"
+                             stroke-width="2" stroke-linecap="round">
+                            <circle cx="11" cy="11" r="7"></circle>
+                            <path d="m16 16 4 4"></path>
+                        </svg>
+                    </button>
+                </div>
+
+                <div class="chat-search-wrap" id="chatSearchWrap" hidden>
+                    <input type="text" id="chatSearchInput"
+                           placeholder="Search chats..."
+                           aria-label="Search chats">
+                </div>
+
+                <div class="chat-history" id="chatHistory"></div>
+
+                <button class="open-history-button" id="openHistoryButton" type="button">
+                    <span class="history-button-icon">◷</span>
+                    <span class="button-label">Open history</span>
+                </button>
+
+            </div>
+
+        </div>
+
+        <div class="sidebar-bottom">
+
+            <button class="account-button" id="accountButton" type="button">
+                <span class="avatar" id="userAvatar">G</span>
+
+                <span class="account-copy">
+                    <strong id="accountName">Guest</strong>
+                    <small id="accountStatus">Not registered</small>
+                </span>
+
+                <span class="account-menu-icon">⌄</span>
+            </button>
+
+        </div>
+
+    </aside>
+
+    <button class="sidebar-overlay" id="sidebarOverlay"
+            type="button" aria-label="Close navigation" hidden></button>
+
+    <main class="main-panel">
+
+        <button class="mobile-menu-button" id="mobileMenuButton"
+                type="button" aria-label="Open sidebar" aria-expanded="false">☰</button>
+
+        <!-- CHAT PAGE -->
+        <section class="chat-view" id="chatView">
+
+            <div class="welcome-block" id="welcomeBlock">
+                <h1>
+                    A little inspiration.<br>
+                    <em>A delicious dinner.</em>
+                </h1>
+
+                <p class="welcome-subtitle">
+                    Tell me what you have. I'll help you create something delicious.
+                </p>
+            </div>
+
+            <div class="messages" id="messages" aria-live="polite"></div>
+
+            <div class="composer-area">
+                <form class="composer" id="chatForm">
+
+                    <textarea id="messageInput" rows="1"
+                              placeholder="What ingredients are in your fridge right now?"
+                              aria-label="Message SmartChef" required></textarea>
+
+                    <button class="cancel-generation-button" id="cancelGenerationButton"
+                            type="button" aria-label="Cancel generation"
+                            title="Cancel generation" hidden>■</button>
+
+                    <button class="send-button" id="sendButton"
+                            type="submit" aria-label="Send message">↑</button>
+
+                </form>
+            </div>
+
+        </section>
+
+        <!-- PERSONALIZED RECIPES PAGE -->
+        <section class="recipes-page" id="recipesPage" hidden>
+
+            <header class="recipes-page-header">
+
+                <div>
+                    <p class="page-eyebrow">DISCOVER SOMETHING DELICIOUS</p>
+                    <h1>Recipes</h1>
+                    <p class="page-description">
+                        Ideas inspired by the dishes you search for and save.
+                    </p>
+                </div>
+
+                <div class="recipes-header-actions">
+
+                    <button class="secondary-button"
+                            id="openRecipeHistoryButton" type="button">
+                        ◷ Recipe History
+                    </button>
+
+                    <button class="primary-button"
+                            id="refreshRecipesButton" type="button">
+                        ↻ Refresh
+                    </button>
+
+                </div>
+
+            </header>
+
+            <p class="recipes-page-status" id="recipesStatus" aria-live="polite"></p>
+
+            <label class="recipes-search" for="recipeSearchInput">
+
+                <span class="recipes-search-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="20" height="20"
+                         fill="none" stroke="currentColor"
+                         stroke-width="2" stroke-linecap="round">
+                        <circle cx="11" cy="11" r="7"></circle>
+                        <path d="m16 16 4 4"></path>
+                    </svg>
+                </span>
+
+                <input type="text" id="recipeSearchInput"
+                       placeholder="Search recommended recipes...">
+
+            </label>
+
+            <div class="recipe-filters">
+
+                <div class="recipe-category-filters" aria-label="Filter by category">
+
+                    <button class="recipe-category-button active"
+                            data-category="all" type="button">All</button>
+
+                    <button class="recipe-category-button"
+                            data-category="breakfast" type="button">☀ Breakfast</button>
+
+                    <button class="recipe-category-button"
+                            data-category="lunch" type="button">◉ Lunch</button>
+
+                    <button class="recipe-category-button"
+                            data-category="dinner" type="button">◷ Dinner</button>
+
+                    <button class="recipe-category-button"
+                            data-category="vegetarian" type="button">♧ Vegetarian</button>
+
+                </div>
+
+                <div class="recipe-select-filters">
+
+                    <label class="recipe-filter-select">
+                        <span class="filter-select-icon">◷</span>
+
+                        <select id="recipeTimeFilter"
+                                aria-label="Filter by cooking time">
+                            <option value="all">Any cooking time</option>
+                            <option value="15">Under 15 min</option>
+                            <option value="30">Under 30 min</option>
+                            <option value="60">Under 60 min</option>
+                        </select>
+
+                        <span class="filter-select-arrow">⌄</span>
+                    </label>
+
+                    <label class="recipe-filter-select">
+                        <span class="filter-select-icon">✦</span>
+
+                        <select id="recipeDifficultyFilter"
+                                aria-label="Filter by difficulty">
+                            <option value="all">Any difficulty</option>
+                            <option value="easy">Easy</option>
+                            <option value="medium">Medium</option>
+                            <option value="hard">Hard</option>
+                        </select>
+
+                        <span class="filter-select-arrow">⌄</span>
+                    </label>
+
+                </div>
+
+            </div>
+
+            <div class="recipes-grid" id="recipesGrid"></div>
+
+        </section>
+
+        <!-- FAVORITES PAGE -->
+        <section class="recipes-page" id="favoritesPage" hidden>
+
+            <header class="recipes-page-header">
+
+                <div>
+                    <p class="page-eyebrow">YOUR PERSONAL COLLECTION</p>
+                    <h1>Favorite Recipes</h1>
+                    <p class="page-description">
+                        Recipes you have saved for later.
+                    </p>
+                </div>
+
+                <button class="secondary-button"
+                        id="refreshFavoritesButton" type="button">
+                    ↻ Refresh
+                </button>
+
+            </header>
+
+            <p class="recipes-page-status"
+               id="favoritesStatus" aria-live="polite"></p>
+
+            <div class="recipes-grid" id="favoritesGrid"></div>
+
+        </section>
+
+    </main>
+
+</div>
+
+<!-- ACCOUNT MODAL -->
+<div class="modal-backdrop" id="accountModal" hidden>
+
+    <div class="modal" role="dialog" aria-modal="true"
+         aria-labelledby="accountModalTitle">
+
+        <button class="modal-close" id="closeAccountModal"
+                type="button" aria-label="Close">×</button>
+
+        <div class="modal-avatar" id="modalAvatar">G</div>
+
+        <h2 id="accountModalTitle">Create your account</h2>
+
+        <p id="accountModalDescription">
+            Register to start using SmartChef AI.
+        </p>
+
+        <label for="displayNameInput">Username</label>
+
+        <input id="displayNameInput" type="text" maxlength="32"
+               placeholder="Enter username" autocomplete="username">
+
+        <div id="authPasswordWrap">
+            <label for="authPasswordInput">Password</label>
+
+            <input id="authPasswordInput" type="password"
+                   placeholder="Enter password"
+                   autocomplete="current-password">
+        </div>
+
+        <div id="authPreferencesWrap">
+            <label for="authPreferencesInput">
+                Food preferences (optional)
+            </label>
+
+            <textarea id="authPreferencesInput" rows="3"
+                      placeholder="For example: Italian food, spicy dishes..."></textarea>
+        </div>
+
+        <p class="form-error" id="accountError" hidden></p>
+
+        <button class="modal-save" id="saveAccountButton" type="button">
+            Register
+        </button>
+
+        <button class="auth-switch-button"
+                id="switchAuthModeButton" type="button">
+            Already have an account? Log in
+        </button>
+
+        <button class="logout-button" id="logoutButton"
+                type="button" hidden>Log out</button>
+
+    </div>
+
+</div>
+
+<!-- CHAT HISTORY MODAL -->
+<div class="modal-backdrop" id="historyModal" hidden>
+
+    <div class="modal list-modal" role="dialog" aria-modal="true"
+         aria-labelledby="chatHistoryTitle">
+
+        <button class="modal-close" id="closeHistoryModal"
+                type="button" aria-label="Close">×</button>
+
+        <h2 id="chatHistoryTitle">Chat History</h2>
+
+        <p>Find and reopen your previous conversations.</p>
+
+        <input type="text" id="historyModalSearch"
+               placeholder="Search conversations..."
+               aria-label="Search conversations">
+
+        <div class="all-chat-history" id="allChatHistory"></div>
+
+    </div>
+
+</div>
+
+<!-- GENERATED RECIPE HISTORY MODAL -->
+<div class="modal-backdrop" id="recipeHistoryModal" hidden>
+
+    <div class="modal recipe-history-modal" role="dialog"
+         aria-modal="true" aria-labelledby="recipeHistoryTitle">
+
+        <button class="modal-close" id="closeRecipeHistoryModal"
+                type="button" aria-label="Close">×</button>
+
+        <div class="modal-heading">
+
+            <p class="page-eyebrow">YOUR PREVIOUS CREATIONS</p>
+
+            <h2 id="recipeHistoryTitle">Recipe History</h2>
+
+            <p>Recipes generated in your SmartChef chats.</p>
+
+        </div>
+
+        <input type="text" id="recipeHistorySearch"
+               placeholder="Search your recipes..."
+               aria-label="Search recipe history">
+
+        <p class="modal-status" id="recipeHistoryStatus"
+           aria-live="polite"></p>
+
+        <div class="recipe-history-list" id="recipeHistoryList"></div>
+
+    </div>
+
+</div>
+
+<!-- RECIPE DETAILS MODAL -->
+<div class="modal-backdrop" id="recipeDetailsModal" hidden>
+
+    <div class="modal recipe-details-modal" role="dialog" aria-modal="true"
+         aria-labelledby="recipeDetailsTitle">
+
+        <button class="modal-close" id="closeRecipeDetailsModal"
+                type="button" aria-label="Close">×</button>
+
+        <div id="recipeDetailsContent"></div>
+
+    </div>
+
+</div>
+
+<!-- SETTINGS MODAL -->
+<div class="modal-backdrop" id="sidebarInfoModal" hidden>
+
+    <div class="modal info-modal settings-modal" role="dialog" aria-modal="true"
+         aria-labelledby="sidebarInfoTitle">
+
+        <button class="modal-close" id="closeSidebarInfo"
+                type="button" aria-label="Close">×</button>
+
+        <div class="modal-avatar">✳</div>
+
+        <h2 id="sidebarInfoTitle">Settings</h2>
+
+        <p id="sidebarInfoText">Manage your language and food preferences.</p>
+
+        <section class="settings-section" aria-labelledby="settingsLanguageLabel">
+            <div class="settings-section-heading">
+                <span class="settings-section-icon">文</span>
+                <div>
+                    <h3 id="settingsLanguageLabel">Interface language</h3>
+                    <p id="settingsLanguageDescription">Choose the language used across SmartChef.</p>
+                </div>
+            </div>
+
+            <div class="language-options" role="group" aria-label="Interface language">
+                <button class="language-option active" id="languageEnglishButton"
+                        type="button" data-language="en" aria-pressed="true">
+                    <span class="language-flag">EN</span>
+                    <span>English</span>
+                </button>
+                <button class="language-option" id="languageRussianButton"
+                        type="button" data-language="ru" aria-pressed="false">
+                    <span class="language-flag">RU</span>
+                    <span>Русский</span>
+                </button>
+            </div>
+            <p class="settings-feedback" id="languageSavedStatus" role="status"></p>
+        </section>
+
+        <section class="settings-section" aria-labelledby="foodPreferencesTitle">
+            <div class="settings-section-heading">
+                <span class="settings-section-icon">♧</span>
+                <div>
+                    <h3 id="foodPreferencesTitle">Food preferences</h3>
+                    <p id="foodPreferencesDescription">Tell SmartChef what you like, avoid, or need.</p>
+                </div>
+            </div>
+
+            <label class="settings-field-label" for="foodPreferencesInput">Your preferences</label>
+            <textarea id="foodPreferencesInput" rows="4" maxlength="1000"
+                      placeholder="For example: vegetarian meals, no peanuts, spicy food..."
+                      disabled></textarea>
+
+            <div class="preferences-footer">
+                <span class="preferences-counter" id="preferencesCounter">0 / 1000</span>
+                <button class="modal-save preferences-save-button" id="savePreferencesButton"
+                        type="button" disabled>Save preferences</button>
+            </div>
+            <p class="settings-feedback" id="preferencesStatus" role="status"></p>
+        </section>
+
+    </div>
+
+</div>
+
+<script src="js/script.js"></script>
+
+</body>
+</html>
