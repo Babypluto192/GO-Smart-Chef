@@ -2,8 +2,12 @@
 // SMARTCHEF — FRONTEND APPLICATION
 // ======================================
 
-const API_BASE_URL = "http://localhost:8080";
-// For the deployed API, change the line above to your Cloud Run URL.
+const API_BASE_URL =
+    window.location.protocol === "file:" ||
+    ((window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") &&
+        window.location.port !== "8080")
+        ? "http://localhost:8080"
+        : window.location.origin;
 
 const TOKEN_KEY = "smartchef.authToken";
 const USER_KEY = "smartchef.username";
@@ -165,6 +169,7 @@ const RU = {
     "Cancel": "Отмена",
     "SMARTCHEF": "SMARTCHEF",
     "YOU": "ВЫ",
+    "Just now": "Только что",
     "DISCOVER SOMETHING DELICIOUS": "ОТКРОЙТЕ ЧТО-ТО ВКУСНОЕ",
     "Ideas inspired by the dishes you search for and save.": "Идеи на основе блюд, которые вы ищете и сохраняете.",
     "◷ Recipe History": "◷ История рецептов",
@@ -295,7 +300,6 @@ const RU = {
     "Could not load your preferences.": "Не удалось загрузить ваши предпочтения.",
     "Could not save your preferences.": "Не удалось сохранить ваши предпочтения.",
     "Preferences cannot be empty if you want to save them.": "Введите предпочтения перед сохранением или оставьте поле пустым, чтобы удалить прежние предпочтения.",
-    "Cancel generation": "Отменить генерацию",
     "Mobile navigation open": "Мобильная навигация открыта"
 };
 
@@ -353,7 +357,6 @@ function translateUiText(value) {
     }
     return translated ? leading + translated + trailing : value;
 }
-
 
 RU["Saving..."] = "Сохранение...";
 RU["0 / 1000"] = "0 / 1000";
@@ -502,10 +505,30 @@ function initializeLocalization() {
 // LOCAL STORAGE AND API
 // ======================================
 
+function getChatStorageKey() {
+    const username = getUsername().trim().toLowerCase();
+    if (!username || !getAuthToken()) return null;
+    return `${CHAT_STORAGE_KEY}.${username}`;
+}
+
+function syncChatsForCurrentUser() {
+    chats = loadChats();
+    activeChatId = chats[0]?.id || null;
+    if (chatSearchInput) chatSearchInput.value = "";
+    if (historyModalSearch) historyModalSearch.value = "";
+    render();
+    if (historyModal && !historyModal.hidden) {
+        renderAllHistory();
+    }
+}
+
 function loadChats() {
+    const storageKey = getChatStorageKey();
+    if (!storageKey) return [];
+
     try {
         const saved = JSON.parse(
-            localStorage.getItem(CHAT_STORAGE_KEY) || "[]"
+            localStorage.getItem(storageKey) || "[]"
         );
 
         if (!Array.isArray(saved)) return [];
@@ -552,9 +575,12 @@ function sortChats() {
 }
 
 function saveChats() {
+    const storageKey = getChatStorageKey();
+    if (!storageKey) return;
+
     try {
         localStorage.setItem(
-            CHAT_STORAGE_KEY,
+            storageKey,
             JSON.stringify(chats)
         );
     } catch (error) {
@@ -626,7 +652,14 @@ async function apiRequest(path, options = {}) {
         if (response.status === 401 && options.auth) {
             localStorage.removeItem(TOKEN_KEY);
             localStorage.removeItem(USER_KEY);
+            localStorage.removeItem(PREFERENCES_KEY);
+            localStorage.removeItem(RECOMMENDATIONS_DIRTY_KEY);
+            currentFoodPreferences = "";
+            recommendedRecipes = [];
+            favoriteRecipes = [];
+            recipeHistory = [];
             updateAccountUI();
+            syncChatsForCurrentUser();
         }
 
         throw new Error(
@@ -859,12 +892,12 @@ async function registerUser() {
 
         localStorage.setItem(TOKEN_KEY, loginData.token);
         localStorage.setItem(USER_KEY, username);
-        currentFoodPreferences = preferences;
-        localStorage.setItem(PREFERENCES_KEY, preferences);
+        currentFoodPreferences = authMode === "register" ? preferences : "";
+        localStorage.setItem(PREFERENCES_KEY, currentFoodPreferences);
 
         updateAccountUI();
         closeAccountModalWindow();
-        renderMessages();
+        syncChatsForCurrentUser();
 
         if (currentPage === "recipes") {
             await loadRecommendations();
@@ -892,17 +925,36 @@ function logoutUser() {
         return;
     }
 
+    if (activeGeneration) {
+        activeGeneration.cancelled = true;
+        activeGeneration.controller.abort();
+        activeGeneration = null;
+        updateGenerationControls();
+    }
+
+    // Если нужно удалять чаты аккаунта из localStorage навсегда при выходе,
+    // просто раскомментируй две строки ниже:
+    // const storageKey = getChatStorageKey();
+    // if (storageKey) localStorage.removeItem(storageKey);
+
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
     localStorage.removeItem(PREFERENCES_KEY);
+    localStorage.removeItem(RECOMMENDATIONS_DIRTY_KEY);
     currentFoodPreferences = "";
 
     updateAccountUI();
     closeAccountModalWindow();
+    historyModal.hidden = true;
+    recipeHistoryModal.hidden = true;
+    recipeDetailsModal.hidden = true;
+    sidebarInfoModal.hidden = true;
 
     recommendedRecipes = [];
     favoriteRecipes = [];
     recipeHistory = [];
+
+    syncChatsForCurrentUser();
 
     if (currentPage === "recipes") {
         renderRecipes();
@@ -911,8 +963,6 @@ function logoutUser() {
     if (currentPage === "favorites") {
         renderFavorites();
     }
-
-    renderMessages();
 }
 
 // ======================================
@@ -1259,6 +1309,7 @@ function renderAllHistory() {
         allChatHistory.append(createHistoryItem(chat));
     });
 }
+
 function appendInlineMarkdown(parent, source) {
     const pattern = /(\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g;
     let lastIndex = 0;
@@ -1671,11 +1722,13 @@ async function sendMessage(text, options = {}) {
 
         updateGenerationControls();
 
-        chat.updatedAt = Date.now();
-        sortChats();
-        saveChats();
-        refreshChatHistory();
-        renderMessages();
+        if (!generation.cancelled && getAuthToken()) {
+            chat.updatedAt = Date.now();
+            sortChats();
+            saveChats();
+            refreshChatHistory();
+            renderMessages();
+        }
 
         if (!activeGeneration) {
             messageInput.focus();
@@ -1787,6 +1840,7 @@ function safeImageUrl(value) {
         return "";
     }
 }
+
 function createRecipeCard(recipe) {
     const card = document.createElement("article");
     card.className = "recipe-card";
@@ -2247,6 +2301,7 @@ function showEmptyState(container, message) {
 
     container.append(empty);
 }
+
 async function loadRecommendations(refresh = false) {
     if (recommendationsLoading) return;
 
@@ -2726,6 +2781,7 @@ async function loadProfileForSettings() {
 
     translateSubtree(sidebarInfoModal);
 }
+
 async function saveFoodPreferences() {
     if (!getAuthToken()) {
         preferencesStatus.textContent = "Log in to edit your food preferences.";
